@@ -32,7 +32,7 @@ function operatingPlan(){
 }
 function revenueProgress(items,wins){
  const plan=operatingPlan(),received=items.reduce((sum,item)=>sum+item.revenue,0);
- return '<section class="panel" style="margin:18px 0;border-top:4px solid #7054c6"><small>2027 · Annual Assembly revenue target</small><h2 style="font-size:2.2rem;margin:.3em 0">£500,000</h2><progress aria-label="Revenue received" max="500000" value="'+Math.min(received,500000)+'"></progress><p><strong>'+money(received)+'</strong> recorded in the revenue ledger · '+money(Math.max(0,500000-received))+' remaining</p><small>'+(plan.status==='unreachable'?'Target unreachable with current assumptions':plan.count+' new companies required · '+money(plan.combined.revenue)+' modelled revenue')+' · '+(plan.state.basis==='first'?'First-year ramp':'Full-year run rate')+'</small></section>'+paceDashboard(plan,received,wins)
+ return '<section class="panel" style="margin:18px 0;border-top:4px solid #7054c6"><small>2027 · Annual Assembly revenue target</small><h2 style="font-size:2.2rem;margin:.3em 0">£500,000</h2><progress aria-label="Revenue received" max="500000" value="'+Math.min(received,500000)+'"></progress><p><strong>'+money(received)+'</strong> recorded in the revenue ledger · '+money(Math.max(0,500000-received))+' remaining</p><small>'+(plan.status==='unreachable'?'Target unreachable with current assumptions':plan.count+' new companies required · '+money(plan.combined.revenue)+' modelled revenue')+' · '+(plan.state.basis==='first'?'First-year ramp':'Full-year run rate')+'</small>'+clientValueSummary(plan)+'</section>'+paceDashboard(plan,received,wins)
 }
 function mixEditor(state){
  return '<form onsubmit="saveWeights(event)"><h3>Adjust your sales mix</h3><p>Give a profile more weight to target a larger share of wins.</p><div class=grid>'+mixNames.map((name,i)=>input('w'+i,name,state.profiles[i].weight,'number','min=0 max=100000 required')).join('')+'</div><button class=primary>Update 2027 plan</button><p role=status></p></form>'
@@ -76,4 +76,20 @@ function paceDashboard(plan,received,wins,now=new Date()){
   return '<article class="goal-card"><div class="row"><h3>'+title+'</h3><div aria-hidden="true" style="width:52px;height:52px;border-radius:50%;background:conic-gradient('+colour+' '+pct+'%,#e7e6ec 0)"></div></div><small>'+format(actual)+' of '+format(target)+' · '+pct.toFixed(1)+'% achieved</small><div class="split">'+values+'</div></article>'
  }
  return '<section class="panel" style="margin:18px 0"><h2>2027 sales dashboard</h2><div class=tools>'+paceSelect('period','Period')+paceSelect('metric','Metric')+'</div><p>Average needed across the remaining year, based on '+months+' selling months and '+weeks+' selling weeks spread evenly through 2027.</p><div class="goal-grid">'+(plan.status==='unreachable'?(paceSelection.metric==='Assembly revenue'?'':'<article class="goal-card"><h3>Client onboarding</h3><p>Adjust the mix to reach the revenue target.</p></article>'):card('Client onboarding',plan.count,wins,n=>n.toLocaleString('en-GB',{maximumFractionDigits:1}),'#7958cd'))+card('Assembly revenue',500000,received,money,'#23836e')+'</div><small>Each pie shows annual progress. Onboarding uses distinct companies with a won deal. Revenue uses recorded receipts.</small></section>'
+}
+
+function clientValueSummary(plan){
+ const won=allDeals().filter(({d})=>d.stage===4);
+ const start=d=>d.wonDate||d.close||'';
+ const newDeals=won.filter(({d})=>start(d).startsWith('2027-'));
+ const clients=new Set(newDeals.map(({r})=>r.id));
+ const incomplete=new Set(newDeals.filter(({d})=>!dealRevenue(d)).map(({r})=>r.id));
+ const priced=newDeals.filter(({r})=>!incomplete.has(r.id));
+ const pricedCount=clients.size-incomplete.size;
+ const yearValue=deals=>forecastMonths(2027,deals,[]).months.reduce((sum,m)=>sum+m.won,0);
+ const gap=Math.max(0,500000-yearValue(won)),remaining=Math.max(0,plan.count-clients.size);
+ const current=pricedCount?currency(yearValue(priced)/pricedCount):'—';
+ const required=!gap?currency(0):remaining&&plan.status!=='unreachable'?currency(gap/remaining):'—';
+ const basis=plan.status==='unreachable'?'Review plan assumptions':remaining?remaining+' planned wins remaining':gap?'Additional wins or revenue needed':'Target covered';
+ return '<h3>2027 deal value per client</h3><div class="split"><div><small>Average per new won client</small><strong>'+current+'</strong><small>'+pricedCount+' fully priced clients'+(incomplete.size?' · '+incomplete.size+' awaiting pricing':'')+'</small></div><div><small>Needed per remaining new client</small><strong>'+required+'</strong><small>'+money(gap)+' forecast gap · '+basis+'</small></div></div><details><summary>Calculation</summary><p>Each company counts once. The current average uses deals won in 2027 with complete pricing for that company. The required average deducts 2027 forecast revenue from all dated, priced won deals, including prior-year wins. Recurring fees start in the close month and one-off fees count once. Both figures are forecasts.</p></details>'
 }
