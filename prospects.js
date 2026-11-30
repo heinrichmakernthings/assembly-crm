@@ -10,7 +10,7 @@ const localRent={
 const nectarLinks=[['Venue website · 169A','https://thenectarhouse.co.uk/'],['Food Standards Agency · 169a','https://ratings.food.gov.uk/business/998333'],['Council licence application · 169','https://www.bristol.gov.uk/files/documents/10149-register-of-applicants-for-pavement-licences/file'],['Secondary valuation · 169 ground floor, £9,600, year unconfirmed','https://www.checkmypostcode.uk/bs78be'],['Comparable · 365 Gloucester Road café, £1,150/month','https://alto-live.s3.amazonaws.com/7Wk4oOQRu45ibdICozXvFno4Kmw/LNwcs6Erf6ixVxMT3MIA_mKeGOU/Brochure/%5B0%5D/OyE3ct_tUkWFviy84kmkkA.pdf']];
 function cleanProspect(name,city){return {name,city,area:'',address:'',low:'',high:'',bill:'',rv:'',relief:false,members:25,price:10,cost:.7,use:50,reward:'One house coffee per week',notes:'',links:[]}}
 const nectar={...cleanProspect('The Nectar House','Bristol'),area:'Gloucester Road',address:'169A Gloucester Road, Bishopston, BS7 8BE',low:1000,high:1833,links:nectarLinks,notes:'Checked 23 Nov 2026. The venue advertises house and guest blends. No verified lease or current rates bill found. The council lists 169 and the venue lists 169A. Ask for the 2026/27 assessment before using the £9,600 lead.'};
-let prospect={...nectar},matches=[];
+let prospect=null,matches=[];
 function external(title,url){try{if(new URL(url).protocol!=='https:')return ''}catch{return ''}return '<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(title)+'</a>'}
 const targetSignals=[
  ['regulars','How many customers visit weekly?','How many different regulars visited last week?',['Under 10','10–24','25 or more']],
@@ -36,6 +36,11 @@ function memberModel(p,n){
  return {gross,commission,rewards,net:gross-commission-rewards}
 }
 function prospectView(){
+ if(!prospect){
+  view.innerHTML=heading('Prospecting','')+'<section class=panel><h2>Find a venue</h2><form id=look class=tools>'+input('venue','Venue name','','text','required')+input('town','City','','text','required')+'<button class=primary>Find venue</button></form><div id=matches role=status></div></section>'+savedTargets()+discoveryPanel();
+  view.querySelectorAll('[data-target]').forEach(b=>b.onclick=()=>{prospect={...get(b.dataset.target).prospectBrief};prospectView()});
+  document.querySelector('#look').onsubmit=lookupProspect;bindDiscovery();return;
+ }
  const p=prospect;
  Object.assign(p,{plan:'app-only',fee:Number(p.fee)===15?15:10,platform:0});
  const controls=(items)=>items.map(([key,label,max])=>input(key,label,p[key],'number','min="0" step="any" '+(max?'max="'+max+'"':''))).join('');
