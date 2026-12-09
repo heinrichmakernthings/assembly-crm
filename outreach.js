@@ -19,11 +19,13 @@ const mailLink=t=>'https://mail.google.com/mail/u/?authuser='+encodeURIComponent
 const threadLink=t=>'<a target="_blank" rel="noopener" href="'+esc(mailLink(t))+'">Open thread</a>';
 function outreachState(d,events,suppressed,day){
  const history=events.filter(e=>e.company===d.company),last=history.at(-1),touch=history.filter(isTouch).at(-1);
- const suppressedRecipient=[d.to,d.cc,d.bcc].join(',').split(',').some(a=>suppressed.includes(a.trim().toLowerCase()));
+ const recipients=[d.to,d.cc,d.bcc].join(',').split(',').map(a=>a.trim().toLowerCase()).filter(Boolean);
+ const suppressedRecipient=recipients.some(a=>suppressed.includes(a));
+ const stop=events.filter(e=>stopped(e)&&(e.company===d.company||recipients.includes(e.address))).at(-1);
  const pending=outreachData?.attempts?.some(a=>a.company===d.company&&['reserved','uncertain'].includes(a.state));
  if(pending)return {group:'Needs approval',status:'Outcome uncertain',last,attention:true};
  const attention=!d.to||outreachData?.attempts?.some(a=>a.company===d.company&&a.version===d.version&&a.state==='blocked')||['Send failed','Outcome uncertain'].includes(last?.kind);
- if(suppressedRecipient||history.some(stopped))return {group:'',status:suppressedRecipient?'Do not contact':history.filter(stopped).at(-1)?.kind,last,attention};
+ if(suppressedRecipient||stop)return {group:'',status:suppressedRecipient?'Do not contact':stop?.kind,last,attention};
  if(touch){const due=touch.due&&touch.due<=day;return {group:due&&!d.skipped?'Needs follow-up':'Waiting for reply',status:last.kind,last,due:touch.due,attention}}
  return {group:d.skipped?'':'Needs approval',status:last?.kind||(d.skipped?'Skipped':'Draft'),last,attention}
 }
@@ -69,7 +71,13 @@ async function openOutreach(id,editing=false){
   outSubmit(async data=>{await outreachRequest({...data,company:id,version:d.version,action:'draft'});await refreshOutreach();openOutreach(id)});return
  }
  const fields=[['From',d.from],['To',d.to||'Missing recipient'],['Cc',d.cc||'None'],['Bcc',d.bcc||'None'],['Subject',d.subject||'Missing subject'],['Pitch angle',d.angle],['Source',d.source],['Reply thread',d.thread||'New conversation']];
- outDialog('Review outreach · '+r.name,'<p>Version '+d.version+' · '+esc(state.status)+'</p>'+fields.map(([k,v])=>'<p><b>'+k+'</b> '+esc(v||'—')+'</p>').join('')+'<pre class=outbody>'+esc(d.body||'No body entered.')+'</pre><div class=tools>'+button('Edit','openOutreach',id,true)+button('Skip','skipOutreach',id,d.version)+''+(outreachData.connected?button('Approve &amp; send','approveReviewed',id,d.version):'<button disabled>Approve &amp; send</button>')+'</div>'+(outreachData.connected?'':'<p>Draft only. Copy the reviewed text or record a Gmail outcome manually.</p>')+''+(outreachData.connected?button('Sync linked threads','mailboxAction',id,'sync')+button('Reconcile attempted send','mailboxAction',id,'reconcile'):'')+button('Record thread / outcome','outcomeDialog',id)+(history.some(e=>['Meeting booked','Positive reply'].includes(e.kind))?button('Create deal','outreachDeal',id):'')+history.map(e=>'<div class=item>'+esc(e.kind)+' · '+esc(e.at.slice(0,10))+' '+threadLink(e.thread)+(['Human reply','Positive reply','Auto-reply','Bounce','Opt-out'].includes(e.kind)?button('Correct classification','outcomeDialog',id,e.id):'')+'</div>').join(''))
+ outDialog('Review outreach · '+r.name,'<p>Version '+d.version+' · '+esc(state.status)+'</p>'+fields.map(([k,v])=>'<p><b>'+k+'</b> '+esc(v||'—')+'</p>').join('')+'<pre class=outbody>'+esc(d.body||'No body entered.')+'</pre><div class=tools>'+button('Edit','openOutreach',id,true)+button('Skip','skipOutreach',id,d.version)+''+(outreachData.connected&&state.group&&state.status!=='Outcome uncertain'&&d.to&&d.subject&&d.body?'<button id=approveExact>Approve &amp; send</button>':'<button disabled>Approve &amp; send</button>')+'</div>'+(outreachData.connected?'':'<p>Draft only. Copy the reviewed text or record a Gmail outcome manually.</p>')+''+(outreachData.connected?button('Sync linked threads','mailboxAction',id,'sync')+button('Reconcile attempted send','mailboxAction',id,'reconcile'):'')+button('Record thread / outcome','outcomeDialog',id)+(history.some(e=>['Meeting booked','Positive reply'].includes(e.kind))?button('Create deal','outreachDeal',id):'')+history.map(e=>'<div class=item>'+esc(e.kind)+' · '+esc(e.at.slice(0,10))+' '+threadLink(e.thread)+(['Human reply','Positive reply','Auto-reply','Bounce','Opt-out'].includes(e.kind)?button('Correct classification','outcomeDialog',id,e.id):'')+'</div>').join(''))
+ const approve=$('#approveExact');
+ if(approve){
+  const message=Object.fromEntries(['from','to','cc','bcc','subject','body','angle','source','thread'].map(k=>[k,d[k]]));
+  approve.onclick=async()=>{approve.disabled=true;try{await outreachRequest({action:'approve',company:id,version:d.version,message});await refreshOutreach();openOutreach(id)}catch(e){err.textContent=e.message}}
+ }
+
 }
 function outreachDeal(id){modal.close();dealForm(id)}
 async function skipOutreach(company,version){try{await outreachRequest({action:'skip',company,version});modal.close();await refreshOutreach()}catch(e){err.textContent=e.message}}
@@ -96,12 +104,6 @@ function batchDialog(){
   const save=$('#commitBatch');$('#outform textarea').oninput=()=>box.replaceChildren();
   save.onclick=async()=>{save.disabled=true;try{const distinct=[...box.querySelectorAll('input:checked')].map(e=>Number(e.dataset.distinct));const results=await outreachRequest({action:'import',rows:inputRows,distinct});box.innerHTML=results.map(r=>'<p>'+esc(r.name)+' · '+esc(r.status)+' '+esc(r.message||'')+'</p>').join('');await load();await refreshOutreach()}catch(e){err.textContent=e.message;save.disabled=false}}
  })
-}
-
-async function approveReviewed(company,version){
- const d=outreachData.drafts.find(v=>v.company===company);
- const message=Object.fromEntries(['from','to','cc','bcc','subject','body','angle','source','thread'].map(k=>[k,d[k]]));
- try{await outreachRequest({action:'approve',company,version,message});await refreshOutreach();openOutreach(company)}catch(e){err.textContent=e.message}
 }
 
 async function mailboxAction(company,action){try{await outreachRequest({company,action});await refreshOutreach();openOutreach(company)}catch(e){err.textContent=e.message}}

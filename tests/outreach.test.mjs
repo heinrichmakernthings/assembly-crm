@@ -62,3 +62,13 @@ test('provider success followed by CRM log failure recovers the receipt exactly 
  assert.equal((await call(env,{company:d.company,action:'reconcile'})).status,200);
  const state=(await call(env)).data;assert.equal(state.events.length,1);assert.equal(state.attempts[0].state,'sent');assert.equal(sends,1)
 });
+test('a shared recipient reply cancels another company’s due follow-up without stopping unrelated contacts',async()=>{
+ const fs=await import('node:fs');
+ const source=fs.readFileSync('outreach.js','utf8');
+ const extract=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b));
+ const classify=Function('outreachData',extract('const isTouch','const mailLink')+extract('function outreachState','function outreachQueue')+'return outreachState')({attempts:[]});
+ const draft={company:'two',to:'hello@shared.example'},events=[{company:'two',kind:'First contact',due:'2026-12-01'}, {company:'one',address:'hello@shared.example',kind:'Human reply'}];
+ assert.equal(classify(draft,events,[],'2026-12-09').status,'Human reply');
+ assert.equal(classify(draft,events,[],'2026-12-09').group,'');
+ assert.equal(classify({...draft,to:'other@example.com'},events,[],'2026-12-09').group,'Needs follow-up')
+});
