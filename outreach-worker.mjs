@@ -47,6 +47,11 @@ async function intake(db,input,accept=false,distinct=[]){
  }
  return results
 }
+async function currentOutreachSignature(gateway,req){
+ const signature=await gateway.signature(req);
+ if(typeof signature!=='string'||!signature.trim()||signature.length>100000)throw Error('No usable Gmail signature. Set your signature in Gmail and review again.');
+ return signature;
+}
 async function outreachApi(req,env){
  const db=env.DB,reply=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
  const url=new URL(req.url),machine=url.pathname==='/outreach/import';
@@ -62,6 +67,11 @@ async function outreachApi(req,env){
   const raw=await req.text();if(raw.length>250000)return reply({error:'Batch too large.'},413);
   const x=JSON.parse(raw);
   if(machine||['preview','import'].includes(x.action))return reply(await intake(db,x.rows,machine||x.action==='import',machine?[]:x.distinct||[]));
+  if(x.action==='signature'){
+   const gateway=env.OUTREACH_GATEWAY;
+   if(!gateway||await gateway.reviewer(req)!==sender)return reply({error:'Authenticated mailbox required.'},403);
+   return reply({signatureHtml:await currentOutreachSignature(gateway,req)});
+  }
   if(x.action==='approve'||x.action==='send')return approveOutreach(db,env.OUTREACH_GATEWAY,req,x,reply);
   if(!await db.prepare("SELECT id FROM records WHERE id=? AND id!='settings'").bind(x.company).first())return reply({error:'Company unavailable.'},404);
   if(x.action==='reconcile'){
@@ -126,11 +136,14 @@ async function approveOutreach(db,gateway,req,x,reply){
  if(actor!==sender||x.action!=='approve')return reply({error:'Reviewer authorisation required.'},403);
  const row=await db.prepare('SELECT * FROM outreach WHERE company=?').bind(x.company).first();
  if(!row||row.skipped||row.version!==x.version||!x.message||x.message.attachments?.length||Object.entries(JSON.parse(row.draft)).some(([k,v])=>x.message[k]!==v)||x.message.from!==sender)return reply({error:'Review the latest saved version.'},409);
- const message=JSON.parse(row.draft),recipients=[message.to,message.cc,message.bcc].filter(Boolean).join(',').split(',').map(norm);
+ let signatureHtml;
+ try{signatureHtml=await currentOutreachSignature(gateway,req)}catch{return reply({error:'Could not read your Gmail signature. Reconnect and review again.'},409)}
+ if(x.message.signatureHtml!==signatureHtml)return reply({error:'Gmail signature changed or was not reviewed. Reopen the latest message.'},409);
+ const message={...JSON.parse(row.draft),signatureHtml},recipients=[message.to,message.cc,message.bcc].filter(Boolean).join(',').split(',').map(norm);
  if(message.to.includes(',')||!message.to||!message.subject||!message.body)return reply({error:'Complete the message first.'},400);
  const query=(sql,...args)=>db.prepare(sql).bind(...args);
  const token=crypto.randomUUID();
- const lock=await query("INSERT OR IGNORE INTO outreach_approval(company,version,reviewer,approved_at,exact_message,token,state) SELECT company,version,?,?,draft,?,'reserved' FROM outreach WHERE company=? AND version=? AND skipped=0 AND NOT EXISTS(SELECT 1 FROM outreach_approval WHERE company=? AND state IN ('reserved','uncertain'))",actor,new Date().toISOString(),token,x.company,x.version,x.company).run();
+ const lock=await query("INSERT OR IGNORE INTO outreach_approval(company,version,reviewer,approved_at,exact_message,token,state) SELECT company,version,?,?,?,?, 'reserved' FROM outreach WHERE company=? AND version=? AND skipped=0 AND NOT EXISTS(SELECT 1 FROM outreach_approval WHERE company=? AND state IN ('reserved','uncertain'))",actor,new Date().toISOString(),JSON.stringify(message),token,x.company,x.version,x.company).run();
  if(!lock.meta.changes)return reply({error:'Already reviewed or awaiting reconciliation.'},409);
  const update=(state)=>query('UPDATE outreach_approval SET state=? WHERE token=?',state,token).run();
  try{

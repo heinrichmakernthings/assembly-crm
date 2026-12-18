@@ -1,5 +1,6 @@
 const outreachMailbox='sam@assemblytickets.com';
 let outreachData, outreachError='', outreachLoading=false;
+const gmailDraftsCreated=new Map();
 async function outreachRequest(payload){
  const res=await fetch('/outreach',payload?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:{cache:'no-store'});
  const result=await res.json();if(!res.ok)throw Error(result.error||'Request failed. Refresh and retry.');return result
@@ -67,16 +68,55 @@ async function openOutreach(id,editing=false){
   const original=history.filter(isTouch).at(-1);if(original){d={...d,thread:original.thread,subject:/^re:/i.test(original.snapshot.subject||'')?original.snapshot.subject:'Re: '+(original.snapshot.subject||''),body:''}}
  }
  if(editing||!d.version){
-  outDialog('Edit outreach · '+r.name,'<form id=outform><p>From '+esc(outreachMailbox)+'</p><div class=grid>'+['to','cc','bcc','subject','angle','source','thread'].map((k,i)=>input(k,['To','Cc','Bcc','Subject','Pitch angle','Research source URL','Gmail reply thread ID (optional)'][i],d[k]||'')).join('')+'</div>'+textField('body','Full email body',d.body)+'<button class=primary>Save draft for review</button></form>');
+  outDialog('Edit outreach · '+r.name,'<form id=outform><p>From '+esc(outreachMailbox)+'</p><div class=grid>'+['to','cc','bcc','subject','angle','source','thread'].map((k,i)=>input(k,['To','Cc','Bcc','Subject','Pitch angle','Research source URL','Gmail reply thread ID (optional)'][i],d[k]||'')).join('')+'</div>'+textField('body','Email body (without signature)',d.body)+'<p><small>Your Gmail signature is added during review. Do not paste a signature here.</small></p>'+'<button class=primary>Save draft for review</button></form>');
   outSubmit(async data=>{await outreachRequest({...data,company:id,version:d.version,action:'draft'});await refreshOutreach();openOutreach(id)});return
  }
  const fields=[['From',d.from],['To',d.to||'Missing recipient'],['Cc',d.cc||'None'],['Bcc',d.bcc||'None'],['Subject',d.subject||'Missing subject'],['Pitch angle',d.angle],['Source',d.source],['Reply thread',d.thread||'New conversation']];
- outDialog('Review outreach · '+r.name,'<p>Version '+d.version+' · '+esc(state.status)+'</p>'+fields.map(([k,v])=>'<p><b>'+k+'</b> '+esc(v||'—')+'</p>').join('')+'<pre class=outbody>'+esc(d.body||'No body entered.')+'</pre><div class=tools>'+button('Edit','openOutreach',id,true)+button('Skip','skipOutreach',id,d.version)+''+(outreachData.connected&&state.group&&state.status!=='Outcome uncertain'&&d.to&&d.subject&&d.body?'<button id=approveExact>Approve &amp; send</button>':'<button disabled>Approve &amp; send</button>')+'</div>'+(outreachData.connected?'':'<p>Draft only. Copy the reviewed text or record a Gmail outcome manually.</p>')+''+(outreachData.connected?button('Sync linked threads','mailboxAction',id,'sync')+button('Reconcile attempted send','mailboxAction',id,'reconcile'):'')+button('Record thread / outcome','outcomeDialog',id)+(history.some(e=>['Meeting booked','Positive reply'].includes(e.kind))?button('Create deal','outreachDeal',id):'')+history.map(e=>'<div class=item>'+esc(e.kind)+' · '+esc(e.at.slice(0,10))+' '+threadLink(e.thread)+(['Human reply','Positive reply','Auto-reply','Bounce','Opt-out'].includes(e.kind)?button('Correct classification','outcomeDialog',id,e.id):'')+'</div>').join(''))
- const approve=$('#approveExact');
- if(approve){
-  const message=Object.fromEntries(['from','to','cc','bcc','subject','body','angle','source','thread'].map(k=>[k,d[k]]));
-  approve.onclick=async()=>{approve.disabled=true;try{await outreachRequest({action:'approve',company:id,version:d.version,message});await refreshOutreach();openOutreach(id)}catch(e){err.textContent=e.message}}
- }
+ const eligible=Boolean(state.group&&state.status!=='Outcome uncertain'&&!d.skipped&&d.to&&!d.to.includes(',')&&d.subject&&d.body);
+ const serverConnected=outreachData.connected;
+ outDialog('Review outreach · '+r.name,'<p>Version '+d.version+' · '+esc(state.status)+'</p>'+fields.map(([k,v])=>'<p><b>'+k+'</b> '+esc(v||'—')+'</p>').join('')+'<pre class=outbody>'+esc(d.body||'No body entered.')+'</pre><section class=outsignature aria-label="Gmail signature"><h3>Gmail signature</h3><p id=signatureStatus role=status>Loading your Gmail signature…</p><iframe id=signaturePreview title="Your configured Gmail signature" sandbox="" referrerpolicy="no-referrer" hidden></iframe><button id=loadSignature hidden>Reload signature</button></section><div class=tools>'+button('Edit','openOutreach',id,true)+button('Skip','skipOutreach',id,d.version)+'<button id=approveExact disabled>Approve &amp; send</button>'+(!serverConnected?'<button id=createGmailDraft disabled>Create Gmail draft</button>':'')+'</div>'+(serverConnected?'':'<p><small>Draft only. Create an unsent draft with your Gmail signature, then review and send it yourself in Gmail. Google may ask for draft permissions. The CRM cannot send.</small></p>')+'<div id=gmailDraftResult role=status></div>'+(serverConnected?button('Sync linked threads','mailboxAction',id,'sync')+button('Reconcile attempted send','mailboxAction',id,'reconcile'):'')+button('Record thread / outcome','outcomeDialog',id)+(history.some(e=>['Meeting booked','Positive reply'].includes(e.kind))?button('Create deal','outreachDeal',id):'')+history.map(e=>'<div class=item>'+esc(e.kind)+' · '+esc(e.at.slice(0,10))+' '+threadLink(e.thread)+(['Human reply','Positive reply','Auto-reply','Bounce','Opt-out'].includes(e.kind)?button('Correct classification','outcomeDialog',id,e.id):'')+'</div>').join(''))
+ const approve=$('#approveExact'),create=$('#createGmailDraft'),status=$('#signatureStatus'),preview=$('#signaturePreview'),reload=$('#loadSignature'),result=$('#gmailDraftResult');
+ const draftKey=id+':'+d.version;
+ const message=Object.fromEntries(['from','to','cc','bcc','subject','body','angle','source','thread'].map(k=>[k,d[k]]));
+ let signatureHtml='',loading=false;
+ const active=()=>status.isConnected&&modal.open;
+ const markCreated=()=>{if(!create)return;create.disabled=true;result.innerHTML='<p>'+(gmailDraftsCreated.get(draftKey)?.signatureHtml===signatureHtml?'Gmail draft created. ':'A draft already exists with an earlier signature. Update it in Gmail before sending. ')+'<a href="https://mail.google.com/mail/u/?authuser='+encodeURIComponent(outreachMailbox)+'#drafts" target="_blank" rel="noopener">Open Gmail Drafts</a> to review and send it.</p>'};
+ const loadSignature=async()=>{
+  if(loading)return;loading=true;signatureHtml='';approve.disabled=true;if(create)create.disabled=true;
+  preview.hidden=true;reload.hidden=true;reload.textContent='Reload signature';status.textContent='Loading your Gmail signature…';
+  try{
+   if(!serverConnected&&!connected()){
+    status.textContent='Connect your Gmail account to load the actual signature. Nothing will be sent.';
+    reload.hidden=false;reload.textContent='Connect Gmail';reload.onclick=()=>connectMail(null,()=>{if(active())loadSignature()});return
+   }
+   const html=serverConnected?(await outreachRequest({action:'signature'})).signatureHtml:await gmailSignature();
+   if(!active())return;
+   if(typeof html!=='string'||!html.trim())throw Error('No usable Gmail signature found. Set your default signature in Gmail and try again.');
+   signatureHtml=html;
+   // Render the signature without allowing it to run scripts or access the CRM.
+   preview.srcdoc='<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src https: data:; style-src \'unsafe-inline\'"><style>body{font:14px Arial,sans-serif;color:#222;background:white;margin:10px;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style>'+html;
+   preview.hidden=false;status.textContent='Loaded from your Gmail settings. This signature will be appended to the email above.';
+   approve.disabled=!(eligible&&serverConnected);
+   if(create){create.disabled=!eligible;if(gmailDraftsCreated.has(draftKey))markCreated()}
+  }catch(e){if(active())status.textContent=e.message}
+  finally{loading=false;if(active()&&!signatureHtml&&reload.textContent!=='Connect Gmail'){reload.hidden=false;reload.textContent='Reload signature';reload.onclick=loadSignature}}
+ };
+ reload.onclick=loadSignature;
+ approve.onclick=async()=>{approve.disabled=true;try{await outreachRequest({action:'approve',company:id,version:d.version,message:{...message,signatureHtml}});await refreshOutreach();openOutreach(id)}catch(e){if(active()){err.textContent=e.message;reload.hidden=false;reload.textContent='Reload signature';reload.onclick=()=>openOutreach(id)}}};
+ if(create)create.onclick=async()=>{
+  create.disabled=true;reload.hidden=true;result.textContent='Preparing an unsent Gmail draft…';
+  try{
+   if(!signatureHtml||!eligible)throw Error('Review the body and Gmail signature first.');
+   const receipt=await createSignedGmailDraft(message,signatureHtml,async()=>{
+    const fresh=await outreachRequest(),latest=fresh.drafts.find(x=>x.company===id);
+    const recipients=[d.to,d.cc,d.bcc].join(',').split(',').map(a=>a.trim().toLowerCase()).filter(Boolean);
+    if(!active()||!latest||latest.skipped||latest.version!==d.version||Object.entries(message).some(([k,v])=>latest[k]!==v)||fresh.suppressed.some(a=>recipients.includes(a))||fresh.events.some(e=>stopped(e)&&(e.company===id||recipients.includes(e.address)))||fresh.attempts.some(a=>a.company===id&&['reserved','uncertain'].includes(a.state)))throw Error('Draft or recipient status changed; reopen the review.');
+   });
+   if(!receipt?.id)throw Error('Gmail did not confirm the draft. Check your Gmail Drafts before retrying.');
+   gmailDraftsCreated.set(draftKey,{id:receipt.id,signatureHtml});if(active())markCreated();
+  }catch(e){if(active()){result.textContent=e.message+' Check Gmail Drafts before retrying.';reload.hidden=false;reload.textContent='Reload signature';reload.onclick=()=>openOutreach(id)}}
+ };
+ loadSignature();
 
 }
 function outreachDeal(id){modal.close();dealForm(id)}
