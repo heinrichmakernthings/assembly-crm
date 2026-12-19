@@ -1,5 +1,6 @@
 export default {async fetch(req,env){
 const url=new URL(req.url);
+if(['/outreach','/outreach/import'].includes(url.pathname))return outreachApi(req,env);
 if(url.pathname==='/target-planner')return new Response(planner,{headers:{'Content-Type':'text/html;charset=utf-8'}});
 if(url.pathname==='/company-website')return importWebsite(req);
 if(url.pathname==='/prospect-research'){
